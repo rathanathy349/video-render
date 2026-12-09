@@ -54,7 +54,7 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODE_KEY -in "$GITHUB_WORKSPACE/code.tar.enc" | tar xz
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODE_KEY -in "$GITHUB_WORKSPACE/jobs/$BATCH.enc" -out jobs.txt
           sed -n "$(( ${{ matrix.chunk }} * 4 + 1 )),$(( ${{ matrix.chunk }} * 4 + 4 ))p" jobs.txt > mine.txt
-      - name: render (quiet log: names stay private)
+      - name: render quietly
         run: |
           cd /tmp/work
           cat mine.txt | xargs -P 4 -L 1 sh -c 'python3 make.py "$0" --seed "$1" --players "$2" -o /tmp/work/o > "log_$0_$1.txt" 2>&1 || echo "failed $0 $1" >> failed.txt'
