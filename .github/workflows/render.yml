@@ -1,0 +1,75 @@
+name: render
+# Renders videos on free GitHub runners. The real code is encrypted (code.tar.enc); the key is the secret CODE_KEY.
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "batch name (jobs/<batch>.enc must exist)"
+        required: true
+concurrency:
+  group: render-${{ inputs.batch }}
+permissions:
+  contents: write
+env:
+  BATCH: ${{ inputs.batch }}
+  CODE_KEY: ${{ secrets.CODE_KEY }}
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.p.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          set +x
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODE_KEY -in "jobs/$BATCH.enc" -out /tmp/jobs.txt
+          n=$(grep -c . /tmp/jobs.txt)
+          c=$(( (n + 3) / 4 ))
+          echo "chunks=$(seq 0 $((c-1)) | paste -sd, | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
+          echo "$n videos, $c runners"
+          gh release view "renders-$BATCH" >/dev/null 2>&1 || gh release create "renders-$BATCH" --draft --title "renders-$BATCH" --notes "cloud renders" >/dev/null
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        chunk: ${{ fromJSON(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          pip install -q numpy==2.2.6 pillow==12.2.0
+      - name: decrypt
+        run: |
+          mkdir -p /tmp/work && cd /tmp/work
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODE_KEY -in "$GITHUB_WORKSPACE/code.tar.enc" | tar xz
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODE_KEY -in "$GITHUB_WORKSPACE/jobs/$BATCH.enc" -out jobs.txt
+          sed -n "$(( ${{ matrix.chunk }} * 4 + 1 )),$(( ${{ matrix.chunk }} * 4 + 4 ))p" jobs.txt > mine.txt
+      - name: render (quiet log: names stay private)
+        run: |
+          cd /tmp/work
+          cat mine.txt | xargs -P 4 -L 1 sh -c 'python3 make.py "$0" --seed "$1" --players "$2" -o /tmp/work/o > "log_$0_$1.txt" 2>&1 || echo "failed $0 $1" >> failed.txt'
+          echo "rendered $(find o -name '*.mp4' | wc -l) of $(wc -l < mine.txt)"
+      - name: check + upload
+        run: |
+          cd /tmp/work
+          mkdir -p up
+          while read scene seed players; do
+            f=$(ls o/${scene}_s${seed}_p${players}*/*.mp4 2>/dev/null | head -1)
+            [ -z "$f" ] && { echo "missing a video"; continue; }
+            spec=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0 "$f")
+            [ "$spec" = "1080,1920,60/1" ] || echo "unexpected format: $spec"
+            sz=$(stat -c %s "$f")
+            [ "$sz" -gt 15728640 ] && echo "video over 15 MB: $sz bytes"
+            cp "$f" "up/${scene}__${seed}__${players}.mp4"
+          done < mine.txt
+          gh release upload "renders-$BATCH" up/*.mp4 --repo "$GITHUB_REPOSITORY" --clobber
