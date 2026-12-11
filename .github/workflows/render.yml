@@ -64,7 +64,7 @@ jobs:
           cd /tmp/work
           mkdir -p up
           while read scene seed players; do
-            f=$(ls o/${scene}_s${seed}_p${players}*/*.mp4 2>/dev/null | head -1)
+            f=$(ls o/_stage/${scene}_s${seed}_p${players}*/*.mp4 o/${scene}_s${seed}_p${players}*/*.mp4 2>/dev/null | head -1)
             [ -z "$f" ] && { echo "missing a video"; continue; }
             spec=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0 "$f")
             [ "$spec" = "1080,1920,60/1" ] || echo "unexpected format: $spec"
